@@ -352,6 +352,26 @@ async function fetchWithTimeout(url, options, timeoutMs){
   }
 }
 
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Runs fn(); if it fails for a temporary reason (slow/overloaded server, dropped
+// connection), waits a moment and tries again. "No match" is a real answer, so it is not retried.
+async function withRetry(fn, maxAttempts, onRetry){
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastErr = err;
+      if (err.message === 'no_match' || attempt === maxAttempts) break;
+      console.warn(`Lookup attempt ${attempt} failed, retrying:`, err);
+      if (onRetry) onRetry(attempt + 1, maxAttempts);
+      await sleep(1500 * attempt);
+    }
+  }
+  throw lastErr;
+}
+
 function withOrdinalSuffixes(address){
   return address.replace(/\b(\d+)\b(?!(st|nd|rd|th)\b)/gi, (match, num) => {
     const n = parseInt(num, 10);
@@ -548,15 +568,28 @@ form.addEventListener('submit', async (e) => {
   setStatus('Geocoding address…');
 
   try {
-    const { lat, lon, matchedAddress, precision, source } = await geocode(address);
+    const MAX_ATTEMPTS = 3;
+    const fetched = await withRetry(async () => {
+      setStatus('Geocoding address…');
+      const geo = await geocode(address);
 
-    setStatus('Querying FEMA flood hazard layer… (this one can take a while)');
-    const [zoneResult, panelResult, nearbyResult] = await Promise.allSettled([
-      queryFloodZone(lat, lon),
-      queryFirmPanel(lat, lon),
-      queryFloodZonesNearby(lat, lon)
-    ]);
-    if (zoneResult.status === 'rejected') throw zoneResult.reason;
+      setStatus('Querying FEMA flood hazard layer… (this one can take a while)');
+      const [zoneRes, panelRes, nearbyRes] = await Promise.allSettled([
+        queryFloodZone(geo.lat, geo.lon),
+        queryFirmPanel(geo.lat, geo.lon),
+        queryFloodZonesNearby(geo.lat, geo.lon)
+      ]);
+      // The flood zone is required; the panel and nearby checks are optional extras.
+      if (zoneRes.status === 'rejected') throw zoneRes.reason;
+      return { geo, zoneRes, panelRes, nearbyRes };
+    }, MAX_ATTEMPTS, (next, max) => {
+      setStatus(`Hit a snag reaching the servers — trying again (attempt ${next} of ${max})…`);
+    });
+
+    const { lat, lon, matchedAddress, precision, source } = fetched.geo;
+    const zoneResult = fetched.zoneRes;
+    const panelResult = fetched.panelRes;
+    const nearbyResult = fetched.nearbyRes;
     const zones = zoneResult.value || [];
     const attrs = pickZone(zones);
     const panels = panelResult.status === 'fulfilled' ? panelResult.value : [];
@@ -622,9 +655,9 @@ form.addEventListener('submit', async (e) => {
     if (err.message === 'no_match') {
       setStatus('Couldn\'t match that address. Try including the city, state and ZIP, e.g. "1231 SW 112th Ave, Pembroke Pines, FL 33025".', true);
     } else if (err.message === 'timeout') {
-      setStatus('A server is being slow to respond right now (FEMA is the usual culprit). Give it a moment and try again.', true);
+      setStatus('FEMA\'s server is still not responding after 3 tries. Give it a minute and try again.', true);
     } else {
-      setStatus('Something went wrong reaching the geocoder or FEMA — check the browser console for details.', true);
+      setStatus('Still couldn\'t reach the geocoder or FEMA after 3 tries — check your connection and try again. (Details are in the browser console.)', true);
       console.error(err);
     }
   } finally {

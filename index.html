@@ -254,6 +254,7 @@
     </div>
     <p class="desc" id="zone-desc"></p>
     <p class="notice" id="nearby-notice"></p>
+    <p class="notice" id="lomc-notice"></p>
     <dl class="field-grid">
       <dt>Matched address</dt>
       <dd id="field-address">—</dd>
@@ -290,6 +291,7 @@ const resultEl = document.getElementById('result');
 const ESRI_GEOCODE_URL = 'https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates';
 const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
 const FEMA_URL = 'https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query';
+const FEMA_SERVICE_URL = 'https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer';
 const FEMA_PANEL_URL = 'https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/3/query';
 
 function setStatus(msg, isError){
@@ -500,6 +502,74 @@ async function queryFloodZonesNearby(lat, lon){
   return (data.features || []).map(f => f.attributes);
 }
 
+// ---- Letters of Map Change (LOMC) ----
+// A Letter of Map Amendment/Revision can change the official flood determination for a
+// specific property even though the base flood map still shows a high-risk zone.
+// FEMA's public NFHL service has "LOMRs" (polygons) and "LOMAs" (points) layers, but the
+// LOMA layer only holds letters that have a coordinate, so coverage is incomplete.
+// Layer numbers are looked up from the service itself instead of hard-coded.
+const LOMA_RADIUS_METERS = 100;
+let lomcLayersPromise = null;
+
+function getLomcLayers(){
+  if (!lomcLayersPromise) {
+    lomcLayersPromise = (async () => {
+      const res = await fetchWithTimeout(`${FEMA_SERVICE_URL}?f=json`, {}, 20000);
+      if (!res.ok) throw new Error('fema service info failed');
+      const data = await res.json();
+      const layers = data.layers || [];
+      const find = (re) => layers.find(l => re.test(l.name || ''));
+      return { loma: find(/^LOMAs?$/i), lomr: find(/^LOMRs?$/i) };
+    })().catch(err => { lomcLayersPromise = null; throw err; });
+  }
+  return lomcLayersPromise;
+}
+
+function pickField(attrs, regex){
+  const key = Object.keys(attrs).find(k => regex.test(k) && attrs[k] !== null && attrs[k] !== '');
+  return key ? attrs[key] : null;
+}
+
+function describeLomc(kind, attrs){
+  const caseNo = pickField(attrs, /case/i);
+  const dateKey = Object.keys(attrs).find(k => /(eff|date)/i.test(k) && typeof attrs[k] === 'number' && attrs[k] > 0);
+  const when = dateKey ? formatEffDate(attrs[dateKey]) : null;
+  return `${kind}${caseNo ? ' ' + caseNo : ''}${when ? ' (' + when + ')' : ''}`;
+}
+
+async function queryLomc(lat, lon){
+  const layers = await getLomcLayers();
+  const found = [];
+  const base = {
+    geometry: `${lon},${lat}`,
+    geometryType: 'esriGeometryPoint',
+    inSR: '4326',
+    spatialRel: 'esriSpatialRelIntersects',
+    outFields: '*',
+    returnGeometry: 'false',
+    f: 'json'
+  };
+  const jobs = [];
+  if (layers.loma) {
+    jobs.push((async () => {
+      const params = new URLSearchParams({ ...base, distance: String(LOMA_RADIUS_METERS), units: 'esriSRUnit_Meter' });
+      const res = await fetchWithTimeout(`${FEMA_SERVICE_URL}/${layers.loma.id}/query?${params}`, {}, 20000);
+      const data = await res.json();
+      (data.features || []).forEach(f => found.push(describeLomc('LOMA', f.attributes)));
+    })());
+  }
+  if (layers.lomr) {
+    jobs.push((async () => {
+      const params = new URLSearchParams(base);
+      const res = await fetchWithTimeout(`${FEMA_SERVICE_URL}/${layers.lomr.id}/query?${params}`, {}, 20000);
+      const data = await res.json();
+      (data.features || []).forEach(f => found.push(describeLomc('LOMR', f.attributes)));
+    })());
+  }
+  await Promise.all(jobs);
+  return Array.from(new Set(found));
+}
+
 // FIRM panel (map number + effective date) at the same point. Optional: if this
 // lookup fails, the flood zone result still shows.
 async function queryFirmPanel(lat, lon){
@@ -574,14 +644,15 @@ form.addEventListener('submit', async (e) => {
       const geo = await geocode(address);
 
       setStatus('Querying FEMA flood hazard layer… (this one can take a while)');
-      const [zoneRes, panelRes, nearbyRes] = await Promise.allSettled([
+      const [zoneRes, panelRes, nearbyRes, lomcRes] = await Promise.allSettled([
         queryFloodZone(geo.lat, geo.lon),
         queryFirmPanel(geo.lat, geo.lon),
-        queryFloodZonesNearby(geo.lat, geo.lon)
+        queryFloodZonesNearby(geo.lat, geo.lon),
+        queryLomc(geo.lat, geo.lon)
       ]);
       // The flood zone is required; the panel and nearby checks are optional extras.
       if (zoneRes.status === 'rejected') throw zoneRes.reason;
-      return { geo, zoneRes, panelRes, nearbyRes };
+      return { geo, zoneRes, panelRes, nearbyRes, lomcRes };
     }, MAX_ATTEMPTS, (next, max) => {
       setStatus(`Hit a snag reaching the servers — trying again (attempt ${next} of ${max})…`);
     });
@@ -590,6 +661,7 @@ form.addEventListener('submit', async (e) => {
     const zoneResult = fetched.zoneRes;
     const panelResult = fetched.panelRes;
     const nearbyResult = fetched.nearbyRes;
+    const lomcResult = fetched.lomcRes;
     const zones = zoneResult.value || [];
     const attrs = pickZone(zones);
     const panels = panelResult.status === 'fulfilled' ? panelResult.value : [];
@@ -616,6 +688,20 @@ form.addEventListener('submit', async (e) => {
       }
     } else {
       console.warn('Nearby zone lookup failed:', nearbyResult.reason);
+    }
+
+    // Letter of Map Change check
+    const lomcEl = document.getElementById('lomc-notice');
+    lomcEl.classList.remove('show');
+    lomcEl.textContent = '';
+    const highRisk = zone && (zone.toUpperCase().startsWith('A') || zone.toUpperCase().startsWith('V'));
+    if (lomcResult.status === 'fulfilled' && lomcResult.value.length > 0) {
+      lomcEl.textContent = `Letter of Map Change on record near this address: ${lomcResult.value.join('; ')}. A letter like this can change the official flood determination for a property, so the flood zone above may not be what applies to this property. Confirm with the flood certificate or FEMA's Map Service Center.`;
+      lomcEl.classList.add('show');
+    } else if (highRisk) {
+      lomcEl.textContent = 'Note: FEMA\'s public map data does not always include Letters of Map Change (LOMA/LOMR-F). If this property has one, the official flood determination can differ from the zone shown here. Check the flood certificate.';
+      lomcEl.classList.add('show');
+      if (lomcResult.status === 'rejected') console.warn('LOMC lookup failed:', lomcResult.reason);
     }
 
     // If FEMA returned more than one distinct zone at this point, say so.

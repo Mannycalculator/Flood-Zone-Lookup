@@ -277,7 +277,7 @@
 
   <p class="disclaimer">
     <strong>Privacy:</strong> Addresses you enter are sent to Esri, OpenStreetMap and FEMA to find your flood zone. We don't store them.<br><br>
-    Geocoding via the Esri World Geocoder, with <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> Nominatim as a fallback. Flood zone data via FEMA's National Flood Hazard Layer (hazards.fema.gov). This is a convenience lookup, not an official determination — for insurance or permitting purposes, confirm with FEMA's <a href="https://msc.fema.gov" target="_blank" rel="noopener">Map Service Center</a> or a licensed surveyor.
+    Geocoding via the Esri World Geocoder, with <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> Nominatim as a fallback. Flood zone data via FEMA's National Flood Hazard Layer (hazards.fema.gov). This is a convenience lookup, not an official determination. FEMA's public map data does not always include Letters of Map Change (LOMA/LOMR-F), which can change the official flood determination for a specific property, so check the flood certificate. For insurance or permitting purposes, confirm with FEMA's <a href="https://msc.fema.gov" target="_blank" rel="noopener">Map Service Center</a> or a licensed surveyor.
   </p>
 </div>
 
@@ -695,18 +695,11 @@ form.addEventListener('submit', async (e) => {
     const lomcEl = document.getElementById('lomc-notice');
     lomcEl.classList.remove('show');
     lomcEl.textContent = '';
-    const highRisk = zone && (zone.toUpperCase().startsWith('A') || zone.toUpperCase().startsWith('V'));
     if (lomcResult.status === 'fulfilled' && lomcResult.value.length > 0) {
       lomcEl.textContent = `Letter of Map Change on record near this address: ${lomcResult.value.join('; ')}. A letter like this can change the official flood determination for a property, so the flood zone above may not be what applies to this property. Confirm with the flood certificate or FEMA's Map Service Center.`;
       lomcEl.classList.add('show');
-    } else if (highRisk) {
-      if (lomcResult.status === 'fulfilled') {
-        lomcEl.textContent = 'Note: We checked FEMA\'s public Letter of Map Change records (LOMA/LOMR) near this address and found none. That data is incomplete, so if this property has a Letter of Map Change, the official flood determination can still differ from the zone shown here. Check the flood certificate.';
-      } else {
-        lomcEl.textContent = 'Note: We couldn\'t check FEMA\'s Letter of Map Change records this time (' + ((lomcResult.reason && lomcResult.reason.message) || 'unknown error') + '). If this property has one, the official flood determination can differ from the zone shown here. Check the flood certificate.';
-        console.warn('LOMC lookup failed:', lomcResult.reason);
-      }
-      lomcEl.classList.add('show');
+    } else if (lomcResult.status === 'rejected') {
+      console.warn('LOMC lookup failed:', lomcResult.reason);
     }
 
     // If FEMA returned more than one distinct zone at this point, say so.

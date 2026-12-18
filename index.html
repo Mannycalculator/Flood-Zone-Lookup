@@ -539,6 +539,7 @@ function describeLomc(kind, attrs){
 
 async function queryLomc(lat, lon){
   const layers = await getLomcLayers();
+  if (!layers.loma && !layers.lomr) throw new Error('LOMA/LOMR layers not found in FEMA service');
   const found = [];
   const base = {
     geometry: `${lon},${lat}`,
@@ -699,9 +700,13 @@ form.addEventListener('submit', async (e) => {
       lomcEl.textContent = `Letter of Map Change on record near this address: ${lomcResult.value.join('; ')}. A letter like this can change the official flood determination for a property, so the flood zone above may not be what applies to this property. Confirm with the flood certificate or FEMA's Map Service Center.`;
       lomcEl.classList.add('show');
     } else if (highRisk) {
-      lomcEl.textContent = 'Note: FEMA\'s public map data does not always include Letters of Map Change (LOMA/LOMR-F). If this property has one, the official flood determination can differ from the zone shown here. Check the flood certificate.';
+      if (lomcResult.status === 'fulfilled') {
+        lomcEl.textContent = 'Note: We checked FEMA\'s public Letter of Map Change records (LOMA/LOMR) near this address and found none. That data is incomplete, so if this property has a Letter of Map Change, the official flood determination can still differ from the zone shown here. Check the flood certificate.';
+      } else {
+        lomcEl.textContent = 'Note: We couldn\'t check FEMA\'s Letter of Map Change records this time (' + ((lomcResult.reason && lomcResult.reason.message) || 'unknown error') + '). If this property has one, the official flood determination can differ from the zone shown here. Check the flood certificate.';
+        console.warn('LOMC lookup failed:', lomcResult.reason);
+      }
       lomcEl.classList.add('show');
-      if (lomcResult.status === 'rejected') console.warn('LOMC lookup failed:', lomcResult.reason);
     }
 
     // If FEMA returned more than one distinct zone at this point, say so.

@@ -618,6 +618,18 @@ function pickPanel(panels, zoneAttrs){
   return panels[0];
 }
 
+// Plain-English name for a zone, so "X" vs "shaded X" (and A/V zones) are not confused.
+function zoneLabel(a){
+  const z = (a.FLD_ZONE || '?').toUpperCase();
+  const sub = (a.ZONE_SUBTY || '').toUpperCase();
+  if (z.startsWith('V')) return `zone ${z} (a coastal Special Flood Hazard Area, high risk)`;
+  if (z.startsWith('A')) return `zone ${z} (a Special Flood Hazard Area, 1% annual chance of flooding)`;
+  if (z === 'X' && sub.includes('0.2 PCT')) return 'shaded zone X (0.2% annual chance flood area, a moderate-risk zone and not a Special Flood Hazard Area)';
+  if (z === 'X') return 'unshaded zone X (minimal flood hazard)';
+  if (z === 'D') return 'zone D (flood risk undetermined)';
+  return `zone ${z}`;
+}
+
 function describeZone(a){
   const sub = a.ZONE_SUBTY && a.ZONE_SUBTY.trim() ? ` (${a.ZONE_SUBTY.trim()})` : '';
   return `${a.FLD_ZONE || '?'}${sub} — map database ${a.DFIRM_ID || '?'}`;
@@ -684,7 +696,7 @@ form.addEventListener('submit', async (e) => {
       const worst = pickZone(worse);
       if (worst) {
         const feet = Math.round(NEARBY_METERS * 3.28);
-        noticeEl.textContent = `Heads up: FEMA also maps zone ${worst.FLD_ZONE} (higher risk) within about ${NEARBY_METERS} m (${feet} ft) of this address point. If the building or lot straddles a zone boundary, part of the property may be in that zone. Confirm with FEMA's Map Service Center.`;
+        noticeEl.textContent = `Heads up: FEMA also maps ${zoneLabel(worst)} within about ${NEARBY_METERS} m (${feet} ft) of this address point. If the building or lot straddles a zone boundary, part of the property may be in that area. Confirm with FEMA's Map Service Center.`;
         noticeEl.classList.add('show');
       }
     } else {
